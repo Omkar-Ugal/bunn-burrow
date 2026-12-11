@@ -1,0 +1,77 @@
+version: 2
+project_name: bunn-terminal-runtime
+
+builds:
+  - id: bunn
+    main: ./cmd/bunn
+    binary: bunn
+    env:
+      - CGO_ENABLED=0
+      - GOWORK=off
+    goos:
+      - linux
+    goarch:
+      - amd64
+    ldflags:
+      - -s -w
+      - -X github.com/Bunn-Burrow/bunn-terminal/terminal-runtime/internal/version.Version={{ .Version }}
+      - -X github.com/Bunn-Burrow/bunn-terminal/terminal-runtime/internal/version.GitCommit={{ .Commit }}
+      - -X github.com/Bunn-Burrow/bunn-terminal/terminal-runtime/internal/version.BuildDate={{ .Date }}
+
+archives:
+  - id: bunn
+    ids:
+      - bunn
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+    files:
+      - README.md
+
+sboms:
+  - id: bunn-spdx
+    artifacts: archive
+    ids:
+      - bunn
+    documents:
+      - "{{ .ArtifactName }}.spdx.json"
+    cmd: syft
+    env:
+      - SYFT_CHECK_FOR_APP_UPDATE=false
+      - SYFT_FILE_METADATA_CATALOGER_ENABLED=true
+    args:
+      - "$artifact"
+      - --source-name
+      - "{{ .ArtifactName }}"
+      - --source-version
+      - "{{ .Version }}"
+      - --output
+      - "spdx-json@2.3=$document"
+  - id: bunn-cyclonedx
+    artifacts: archive
+    ids:
+      - bunn
+    documents:
+      - "{{ .ArtifactName }}.cyclonedx.json"
+    cmd: syft
+    env:
+      - SYFT_CHECK_FOR_APP_UPDATE=false
+      - SYFT_FILE_METADATA_CATALOGER_ENABLED=true
+    args:
+      - "$artifact"
+      - --source-name
+      - "{{ .ArtifactName }}"
+      - --source-version
+      - "{{ .Version }}"
+      - --output
+      - "cyclonedx-json@1.6=$document"
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_checksums.txt"
+  algorithm: sha256
+
+release:
+  draft: true
+  prerelease: auto
+  make_latest: false

@@ -1,0 +1,15 @@
+.git
+.github
+.vscode
+bin
+dist
+docs
+scripts
+**/*_test.go
+**/testdata
+*.md
+*.ext4
+*.qcow2
+*.log
+.env
+.env.*

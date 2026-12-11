@@ -1,0 +1,265 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  validate-tag:
+    name: Validate semantic release tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Check SemVer syntax and tag commit
+        run: |
+          bash scripts/release-image-tags.sh "$GITHUB_REF_NAME" >/dev/null
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+  validate:
+    needs:
+      - validate-tag
+    uses: ./.github/workflows/release-validation.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish signed production release
+    if: ${{ needs.validate.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
+    needs:
+      - validate
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    steps:
+      - name: Check out the exact tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Verify tag syntax and source commit
+        id: release
+        run: |
+          bash scripts/release-image-tags.sh "$GITHUB_REF_NAME" >/dev/null
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "${GITHUB_REF}^{commit}")" = "$GITHUB_SHA"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Download the validated image
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: validated-container-${{ github.sha }}
+          path: dist
+
+      - name: Download validated image SBOMs
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: validated-sbom-${{ github.sha }}
+          path: dist/container
+
+      - name: Verify downloaded image and SBOM checksums
+        run: |
+          (cd dist && sha256sum --check release-image.tar.sha256)
+          (cd dist/container && sha256sum --check SHA256SUMS)
+
+      - name: Preserve validated image inputs for publication
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-candidate"
+          cp dist/release-image.tar "$RUNNER_TEMP/release-candidate/"
+          cp -R dist/container "$RUNNER_TEMP/release-candidate/"
+
+      - name: Set up pinned Syft for GoReleaser
+        run: |
+          syft_bin="$(bash scripts/setup-syft.sh)"
+          echo "$(dirname "$syft_bin")" >> "$GITHUB_PATH"
+
+      - name: Build standalone release artifacts with GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        with:
+          version: v2.20.6
+          args: release --config .goreleaser.yaml --draft --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify final release archive, checksums, and SBOMs
+        run: bash scripts/verify-release-artifacts.sh dist
+
+      - name: Install pinned Cosign
+        run: |
+          cosign_bin="$(bash scripts/setup-cosign.sh)"
+          echo "$(dirname "$cosign_bin")" >> "$GITHUB_PATH"
+
+      - name: Sign release archives, checksums, and SBOMs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          expected_identity="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          for artifact in dist/*.tar.gz dist/*checksums.txt dist/*.spdx.json dist/*.cyclonedx.json; do
+            [[ -f "$artifact" ]] || continue
+            bundle="${artifact}.sigstore.json"
+            cosign sign-blob --yes --bundle "$bundle" "$artifact"
+            cosign verify-blob \
+              --bundle "$bundle" \
+              --certificate-identity "$expected_identity" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              "$artifact"
+            gh release upload "$GITHUB_REF_NAME" "$bundle" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          done
+
+      - name: Attest the published binary archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/bunn-terminal-runtime_${{ steps.release.outputs.version }}_linux_amd64.tar.gz
+
+      - name: Attest the checksum manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/bunn-terminal-runtime_${{ steps.release.outputs.version }}_checksums.txt
+
+      - name: Attest SPDX SBOM for the binary archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/bunn-terminal-runtime_${{ steps.release.outputs.version }}_linux_amd64.tar.gz
+          sbom-path: dist/bunn-terminal-runtime_${{ steps.release.outputs.version }}_linux_amd64.tar.gz.spdx.json
+
+      - name: Attest CycloneDX SBOM for the binary archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/bunn-terminal-runtime_${{ steps.release.outputs.version }}_linux_amd64.tar.gz
+          sbom-path: dist/bunn-terminal-runtime_${{ steps.release.outputs.version }}_linux_amd64.tar.gz.cyclonedx.json
+
+      - name: Verify binary archive attestations
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          archive="dist/bunn-terminal-runtime_${{ steps.release.outputs.version }}_linux_amd64.tar.gz"
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY"
+          gh attestation verify "$archive" \
+            --repo "$GITHUB_REPOSITORY" \
+            --predicate-type https://spdx.dev/Document/v2.3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish candidate image and sign its immutable digest
+        id: image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image_name="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${image_name}"
+          candidate="${image}:candidate-${GITHUB_SHA}-${GITHUB_RUN_ID}"
+          docker load --input "$RUNNER_TEMP/release-candidate/release-image.tar"
+          docker tag bunn-terminal:validation "$candidate"
+          docker push "$candidate"
+          digest="$(docker buildx imagetools inspect "$candidate" --format '{{.Manifest.Digest}}')"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Registry returned an invalid image digest: $digest" >&2
+            exit 1
+          fi
+          cosign_bin="$(bash scripts/setup-cosign.sh)"
+          expected_identity="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          "$cosign_bin" sign --yes "${image}@${digest}"
+          "$cosign_bin" verify \
+            --certificate-identity "$expected_identity" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${image}@${digest}"
+          {
+            echo "name=${image}"
+            echo "digest=${digest}"
+            echo "candidate=${candidate}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Attest container image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest SPDX SBOM for the container image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/release-candidate/container/bunn-terminal_validation.spdx.json
+          push-to-registry: true
+
+      - name: Attest CycloneDX SBOM for the container image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/release-candidate/container/bunn-terminal_validation.cyclonedx.json
+          push-to-registry: true
+
+      - name: Publish semantic-version image tags at the signed digest
+        env:
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGE_CANDIDATE: ${{ steps.image.outputs.candidate }}
+        run: |
+          while IFS= read -r tag; do
+            target="${IMAGE_NAME}:${tag}"
+            docker tag "$IMAGE_CANDIDATE" "$target"
+            docker push "$target"
+            tag_digest="$(docker buildx imagetools inspect "$target" --format '{{.Manifest.Digest}}')"
+            if [[ "$tag_digest" != "$IMAGE_DIGEST" ]]; then
+              echo "Tag $tag resolved to an unexpected image digest: $tag_digest" >&2
+              exit 1
+            fi
+          done < <(bash scripts/release-image-tags.sh "$GITHUB_REF_NAME")
+
+      - name: Verify image attestation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+        run: |
+          release_version="$(bash scripts/release-image-tags.sh "$GITHUB_REF_NAME" | head -n 1)"
+          gh attestation verify "oci://${IMAGE_NAME}:${release_version}" \
+            --repo "$GITHUB_REPOSITORY"
+          gh attestation verify "oci://${IMAGE_NAME}:${release_version}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --predicate-type https://spdx.dev/Document/v2.3
+
+      - name: Publish the verified GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          precedence_version="${version%%+*}"
+          if [[ "$precedence_version" == *-* ]]; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft=false --prerelease
+          else
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft=false --latest
+          fi

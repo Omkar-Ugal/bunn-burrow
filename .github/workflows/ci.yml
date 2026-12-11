@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validation:
+    uses: ./.github/workflows/release-validation.yml
+    permissions:
+      contents: read
+
+  required-gate:
+    name: Required validation gate
+    if: always()
+    needs:
+      - validation
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require complete validation
+        env:
+          VALIDATION_RESULT: ${{ needs.validation.result }}
+        run: |
+          if [[ "$VALIDATION_RESULT" != success ]]; then
+            echo "Reusable validation finished with result: $VALIDATION_RESULT" >&2
+            exit 1
+          fi

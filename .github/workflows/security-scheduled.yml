@@ -1,0 +1,60 @@
+name: Scheduled security and dependency validation
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-security-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  weekly-security:
+    name: Weekly image and dependency scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      BUNN_SECURITY_SEVERITY: ${{ vars.BUNN_SECURITY_SEVERITY || 'CRITICAL,HIGH' }}
+    steps:
+      - name: Check out current default-branch source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build current image and release archive with SBOMs
+        id: build
+        env:
+          VERSION: 0.0.0-dev.${{ github.sha }}
+          GIT_COMMIT: ${{ github.sha }}
+        run: |
+          export BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          bash scripts/validate-release.sh
+
+      - name: Scan current image, release archive, and source configuration
+        id: security
+        if: always() && steps.build.outcome == 'success'
+        run: bash scripts/scan-container.sh bunn-terminal:validation dist/security
+
+      - name: Upload sanitized weekly scanner reports
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: weekly-security-reports-${{ github.sha }}
+          path: dist/security/
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Publish source findings to GitHub Code Scanning
+        if: always() && hashFiles('dist/security/trivy-filesystem.sarif') != ''
+        uses: github/codeql-action/upload-sarif@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3
+        with:
+          sarif_file: dist/security/trivy-filesystem.sarif
+          category: bunn-terminal-trivy-filesystem
