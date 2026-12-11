@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-MODULE_NAME = "github.com/Bunn-Burrow/bunn-terminal/terminal-runtime"
+MODULE_NAME = "github.com/Omkar-Ugal/bunn-burrow/terminal-runtime"
 
 
 def fail(message: str) -> None:
@@ -54,7 +54,7 @@ except (json.JSONDecodeError, IndexError, TypeError) as error:
 config = image.get("Config") or {}
 labels = config.get("Labels") or {}
 expected = {
-    "org.opencontainers.image.source": "https://github.com/Bunn-Burrow/bunn-terminal",
+    "org.opencontainers.image.source": "github.com/Omkar-Ugal/bunn-burrow",
     "org.opencontainers.image.title": "Bunn Terminal CLI",
     "org.opencontainers.image.description": (
         "Bunn Terminal CLI distribution image; does not bundle Firecracker runtime artifacts"

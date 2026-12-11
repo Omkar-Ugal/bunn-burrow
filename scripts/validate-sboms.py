@@ -54,7 +54,7 @@ for path, format_name in outputs:
         if archive.name not in sbom.get("name", ""):
             fail(f"{path} does not identify source archive {archive.name}")
         package_names = {package.get("name") for package in sbom.get("packages", [])}
-        if "github.com/Bunn-Burrow/bunn-terminal/terminal-runtime" not in package_names:
+        if "github.com/Omkar-Ugal/bunn-burrow" not in package_names:
             fail(f"{path} does not catalog the Bunn Terminal Go module")
     else:
         if sbom.get("bomFormat") != "CycloneDX" or sbom.get("specVersion") != "1.6":
@@ -66,7 +66,7 @@ for path, format_name in outputs:
         if component.get("version") != version:
             fail(f"{path} does not identify release version {version}")
         component_names = {item.get("name") for item in sbom.get("components", [])}
-        if "github.com/Bunn-Burrow/bunn-terminal/terminal-runtime" not in component_names:
+        if "github.com/Omkar-Ugal/bunn-burrow" not in component_names:
             fail(f"{path} does not catalog the Bunn Terminal Go module")
 
 print(f"Validated SPDX 2.3 and CycloneDX 1.6 SBOMs for {archive.name}")

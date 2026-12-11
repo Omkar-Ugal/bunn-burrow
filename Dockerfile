@@ -16,7 +16,7 @@ ARG BUILD_DATE=unknown
 RUN --mount=type=cache,target=/root/.cache/go-build \
     GOWORK=off CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -trimpath \
-    -ldflags="-s -w -X github.com/Bunn-Burrow/bunn-terminal/terminal-runtime/internal/version.Version=${VERSION} -X github.com/Bunn-Burrow/bunn-terminal/terminal-runtime/internal/version.GitCommit=${GIT_COMMIT} -X github.com/Bunn-Burrow/bunn-terminal/terminal-runtime/internal/version.BuildDate=${BUILD_DATE}" \
+    -ldflags="-s -w -X github.com/Omkar-Ugal/bunn-burrow/internal/version.Version=${VERSION} -X github.com/Omkar-Ugal/bunn-burrow/internal/version.GitCommit=${GIT_COMMIT} -X github.com/Omkar-Ugal/bunn-burrow/internal/version.BuildDate=${BUILD_DATE}" \
     -o /out/bunn ./cmd/bunn
 
 RUN mkdir -p /out/home /out/workspace /out/tmp \
@@ -44,7 +44,7 @@ USER 65532:65532
 ENTRYPOINT ["/bunn"]
 CMD ["--help"]
 
-LABEL org.opencontainers.image.source="https://github.com/Bunn-Burrow/bunn-terminal"
+LABEL org.opencontainers.image.source="https://github.com/Omkar-Ugal/bunn-burrow"
 LABEL org.opencontainers.image.title="Bunn Terminal CLI"
 LABEL org.opencontainers.image.description="Bunn Terminal CLI distribution image; does not bundle Firecracker runtime artifacts"
 LABEL org.opencontainers.image.version="${VERSION}"
