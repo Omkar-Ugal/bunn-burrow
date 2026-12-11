@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-MODULE_NAME = "github.com/Omkar-Ugal/bunn-burrow/terminal-runtime"
+MODULE_NAME = "github.com/Omkar-Ugal/bunn-burrow"
 
 
 def fail(message: str) -> None:

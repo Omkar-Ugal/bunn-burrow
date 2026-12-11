@@ -44,7 +44,7 @@ USER 65532:65532
 ENTRYPOINT ["/bunn"]
 CMD ["--help"]
 
-LABEL org.opencontainers.image.source="https://github.com/Omkar-Ugal/bunn-burrow"
+LABEL org.opencontainers.image.source="github.com/Omkar-Ugal/bunn-burrow"
 LABEL org.opencontainers.image.title="Bunn Terminal CLI"
 LABEL org.opencontainers.image.description="Bunn Terminal CLI distribution image; does not bundle Firecracker runtime artifacts"
 LABEL org.opencontainers.image.version="${VERSION}"
