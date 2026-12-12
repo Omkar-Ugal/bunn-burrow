@@ -1,6 +1,6 @@
 module github.com/Omkar-Ugal/bunn-burrow/guest-agent
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/mdlayher/vsock v1.3.0

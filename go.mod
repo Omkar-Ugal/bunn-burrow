@@ -1,6 +1,6 @@
 module github.com/Omkar-Ugal/bunn-burrow
 
-go 1.27
+go 1.27.5
 
 require (
 	github.com/charmbracelet/lipgloss v1.1.0
