@@ -21,8 +21,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version-file: go.mod
+          go-version-file: guest-agent/go.mod
           cache: true
+          cache-dependency-path: |
+            go.sum
+            guest-agent/go.sum
 
       - name: Install Go test utilities
         run: |
@@ -44,8 +47,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version-file: go.mod
+          go-version-file: guest-agent/go.mod
           cache: true
+          cache-dependency-path: |
+            go.sum
+            guest-agent/go.sum
 
       - name: Run pinned Staticcheck and write JSON report
         run: bash scripts/run-staticcheck.sh dist/static-analysis
@@ -73,8 +79,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version-file: go.mod
+          go-version-file: guest-agent/go.mod
           cache: true
+          cache-dependency-path: |
+            go.sum
+            guest-agent/go.sum
 
       - name: Build and verify GoReleaser snapshot artifacts
         run: bash scripts/build-release-binary.sh
@@ -109,9 +118,9 @@ jobs:
           else
             version="0.0.0-dev.${GITHUB_SHA}"
           fi
-          GIT_COMMIT="$GITHUB_SHA" \
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$GITHUB_SHA")" \
+            GIT_COMMIT="$GITHUB_SHA" \
             VERSION="$version" \
-            BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             bash scripts/build-container.sh "$IMAGE_TAG"
           python3 scripts/validate-container-image.py "$IMAGE_TAG" --metadata-only
           mkdir -p dist
@@ -188,7 +197,7 @@ jobs:
     permissions:
       contents: read
     env:
-      BUNN_SECURITY_SEVERITY: ${{ vars.BUNN_SECURITY_SEVERITY || 'CRITICAL,HIGH' }}
+      BUNN_SECURITY_SEVERITY: "CRITICAL,HIGH"
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

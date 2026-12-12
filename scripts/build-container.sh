@@ -42,7 +42,22 @@ else
   commit="unknown"
 fi
 
-build_date="${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+source_date_epoch="${SOURCE_DATE_EPOCH:-}"
+if [[ -z "$source_date_epoch" ]] && git rev-parse --verify "${commit}^{commit}" >/dev/null 2>&1; then
+  source_date_epoch="$(git show -s --format=%ct "$commit")"
+fi
+if [[ -z "$source_date_epoch" ]]; then
+  if [[ -n "${BUILD_DATE:-}" ]]; then
+    source_date_epoch="$(date -u -d "$BUILD_DATE" +%s)"
+  else
+    source_date_epoch="$(date -u +%s)"
+  fi
+fi
+if [[ ! "$source_date_epoch" =~ ^[0-9]+$ ]]; then
+  echo "SOURCE_DATE_EPOCH must be a non-negative integer: $source_date_epoch" >&2
+  exit 1
+fi
+build_date="${BUILD_DATE:-$(date -u -d "@$source_date_epoch" +%Y-%m-%dT%H:%M:%SZ)}"
 
 docker buildx build \
   --platform linux/amd64 \
@@ -52,6 +67,7 @@ docker buildx build \
   --build-arg "VERSION=$version" \
   --build-arg "GIT_COMMIT=$commit" \
   --build-arg "BUILD_DATE=$build_date" \
+  --build-arg "SOURCE_DATE_EPOCH=$source_date_epoch" \
   .
 
 printf 'Built local image %s (version=%s commit=%s build_date=%s)\n' \

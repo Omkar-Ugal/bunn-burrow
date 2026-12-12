@@ -1,3 +1,4 @@
+
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -17,22 +18,47 @@ while IFS= read -r file; do
       ;;
   esac
 done <<<"$unformatted"
+
 if [[ -n "$unexpected_unformatted" ]]; then
   printf 'Unexpected gofmt differences:\n%s' "$unexpected_unformatted" >&2
   exit 1
 fi
 
-printf 'Checking module consistency...\n'
+printf '\n=== Bunn Terminal: Go module validation ===\n'
+
+printf 'Checking root module consistency...\n'
 GOWORK=off go mod tidy -diff
 
-printf 'Running go vet and unit tests...\n'
+printf 'Running root go vet and unit tests...\n'
 GOWORK=off go vet ./...
 GOWORK=off go test ./...
 
-printf 'Running race tests...\n'
+printf 'Running root race tests...\n'
 GOWORK=off go test -race ./...
 
-printf 'Building the CLI...\n'
+printf 'Building Bunn CLI...\n'
 GOWORK=off go build -o /dev/null ./cmd/bunn
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOWORK=off \
   go build -o /dev/null ./cmd/bunn
+
+printf '\n=== Guest Agent: Go module validation ===\n'
+
+(
+  cd "$repo_root/guest-agent"
+
+  printf 'Checking Guest Agent module consistency...\n'
+  GOWORK=off go mod tidy -diff
+
+  printf 'Running Guest Agent go vet and unit tests...\n'
+  GOWORK=off go vet ./...
+  GOWORK=off go test ./...
+
+  printf 'Running Guest Agent race tests...\n'
+  GOWORK=off go test -race ./...
+
+  printf 'Building static Linux/amd64 Guest Agent...\n'
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOWORK=off \
+    go build -trimpath -o /dev/null ./cmd/guest-agent
+)
+
+printf '\nAll Go module validations passed.\n'

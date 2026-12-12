@@ -8,6 +8,7 @@ builds:
     env:
       - CGO_ENABLED=0
       - GOWORK=off
+    mod_timestamp: "{{ .CommitTimestamp }}"
     goos:
       - linux
     goarch:
@@ -16,18 +17,38 @@ builds:
       - -s -w
       - -X github.com/Omkar-Ugal/bunn-burrow/internal/version.Version={{ .Version }}
       - -X github.com/Omkar-Ugal/bunn-burrow/internal/version.GitCommit={{ .Commit }}
-      - -X github.com/Omkar-Ugal/bunn-burrow/internal/version.BuildDate={{ .Date }}
-
+      - -X github.com/Omkar-Ugal/bunn-burrow/internal/version.BuildDate={{ .CommitDate }}
+  - id: guest-agent
+    dir: guest-agent
+    main: ./cmd/guest-agent
+    binary: bunn-agent
+    env:
+      - CGO_ENABLED=0
+      - GOWORK=off
+    flags:
+      - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos:
+      - linux
+    goarch:
+      - amd64
+    ldflags:
+      - -s -w
 archives:
   - id: bunn
     ids:
       - bunn
+      - guest-agent
     formats:
       - tar.gz
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     wrap_in_directory: true
+    builds_info:
+      mtime: "{{ .CommitDate }}"
     files:
-      - README.md
+      - src: README.md
+        info:
+          mtime: "{{ .CommitDate }}"
 
 sboms:
   - id: bunn-spdx

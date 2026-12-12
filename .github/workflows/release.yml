@@ -25,6 +25,15 @@ jobs:
           ref: ${{ github.ref }}
           fetch-depth: 0
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: guest-agent/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            guest-agent/go.sum
+
       - name: Check SemVer syntax and tag commit
         run: |
           bash scripts/release-image-tags.sh "$GITHUB_REF_NAME" >/dev/null
