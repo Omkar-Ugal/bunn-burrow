@@ -168,9 +168,17 @@ func (sm *SessionManager) StartSession(id, cmd string, args []string, env []stri
 		command.Dir = dir
 	}
 	// Attach the process to the slave PTY for stdin, stdout, and stderr.
-	command.Stdin = os.NewFile(uintptr(slaveFd), "pty-slave")
-	command.Stdout = os.NewFile(uintptr(slaveFd), "pty-slave")
-	command.Stderr = os.NewFile(uintptr(slaveFd), "pty-slave")
+	slaveFile := os.NewFile(uintptr(slaveFd), "pty-slave")
+	if slaveFile == nil {
+		cancel()
+		_ = unix.Close(masterFd)
+		_ = unix.Close(slaveFd)
+		return nil, errors.New("failed to wrap PTY slave file descriptor")
+	}
+
+	command.Stdin = slaveFile
+	command.Stdout = slaveFile
+	command.Stderr = slaveFile
 	command.SysProcAttr = &syscall.SysProcAttr{
 		Setsid:  true,
 		Setctty: true,
@@ -179,13 +187,13 @@ func (sm *SessionManager) StartSession(id, cmd string, args []string, env []stri
 
 	if err := command.Start(); err != nil {
 		cancel()
-		unix.Close(masterFd)
-		unix.Close(int(slaveFd))
+		_ = slaveFile.Close()
+		_ = unix.Close(masterFd)
 		return nil, fmt.Errorf("start process: %w", err)
 	}
 
 	// Close the slave in this process after the child has inherited it.
-	if err := unix.Close(int(slaveFd)); err != nil {
+	if err := slaveFile.Close(); err != nil {
 		// Non-fatal: the child still holds the slave fd.
 	}
 
