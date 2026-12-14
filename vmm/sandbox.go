@@ -116,12 +116,17 @@ type Workload struct {
 //	{"kind":"execution_finished","execution_id":"...","exit_code":0}
 //	{"kind":"error","code":500,"message":"..."}
 type Sandbox struct {
-	mu   sync.Mutex
-	vm   *VM
-	cfg  Config
-	done bool // Close has been called
-	// TemplateManager manages templates for this sandbox.
+	mu              sync.Mutex
+	vm              *VM
+	cfg             Config
+	done            bool // Close has been called
+	closeDone       chan struct{}
+	closeErr        error
 	TemplateManager *template.TemplateManager
+	// Guest telemetry poller and aggregator, started once the guest agent is
+	// ready and stopped (with a final snapshot) during Close.
+	guestAggregator *GuestTelemetryAggregator
+	guestTelemetry  *GuestTelemetryPoller
 }
 
 // NewSandbox creates a sandboxed VM in the Created state. It validates config,
@@ -149,6 +154,7 @@ func NewSandboxWithContext(ctx context.Context, cfg Config) (*Sandbox, error) {
 	return &Sandbox{
 		vm:              vm,
 		cfg:             cfg,
+		closeDone:       make(chan struct{}),
 		TemplateManager: vm.TemplateManager,
 	}, nil
 }
@@ -165,6 +171,7 @@ func NewSandboxFromVM(vm *VM, cfg Config) (*Sandbox, error) {
 	return &Sandbox{
 		vm:              vm,
 		cfg:             cfg,
+		closeDone:       make(chan struct{}),
 		TemplateManager: vm.TemplateManager,
 	}, nil
 }
@@ -215,6 +222,7 @@ func (s *Sandbox) Start(ctx context.Context) (retErr error) {
 			}
 			readySpan.End()
 			vm.slogger.InfoContext(ctx, "guest agent ready", "vsock_port", s.cfg.VsockPort, "duration", time.Since(readyStart))
+			s.startGuestTelemetry(ctx)
 			return closeErr
 		}
 		lastErr = err
@@ -296,6 +304,39 @@ func (s *Sandbox) Execute(ctx context.Context, w Workload, stdout, stderr io.Wri
 		return exitCode, err
 	}
 	return exitCode, nil
+}
+
+// startGuestTelemetry begins periodic guest telemetry polling once the guest
+// agent is reachable. Telemetry is best-effort: failures do not fail sandbox
+// startup.
+func (s *Sandbox) startGuestTelemetry(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.done || s.guestTelemetry != nil {
+		return
+	}
+	vm := s.vm
+	aggregator := NewGuestTelemetryAggregator(vm.metrics, vm.id)
+	poller := NewGuestTelemetryPoller(
+		func() *Transport { return vm.Vsock() },
+		s.cfg.VsockPort,
+		aggregator,
+		func() bool {
+			state := vm.State()
+			return state == StateRunning || state == StatePaused
+		},
+		vm.exitCh,
+	)
+	s.guestAggregator = aggregator
+	s.guestTelemetry = poller
+	poller.Start(guestTelemetryContext(ctx))
+}
+
+func guestTelemetryContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithoutCancel(ctx)
 }
 
 // CancelExecution sends a cancel request for the specified execution to the guest agent.
@@ -1967,14 +2008,40 @@ func projectToTar(p *Project) ([]byte, error) {
 // If the VM was never started (or is already stopped), Close proceeds directly
 // to destruction.
 func (s *Sandbox) Close(ctx context.Context) (retErr error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.mu.Lock()
 	if s.done {
+		closeDone := s.closeDone
 		s.mu.Unlock()
-		return nil
+		if closeDone != nil {
+			select {
+			case <-closeDone:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		s.mu.Lock()
+		err := s.closeErr
+		s.mu.Unlock()
+		return err
 	}
 	s.done = true
+	if s.closeDone == nil {
+		s.closeDone = make(chan struct{})
+	}
+	closeDone := s.closeDone
 	vm := s.vm
+	poller := s.guestTelemetry
 	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		s.closeErr = retErr
+		close(closeDone)
+		s.mu.Unlock()
+	}()
 
 	ctx, span := vm.tracing.StartSpan(ctx, "sandbox.close")
 	span.SetAttributes(attribute.String("vm.id", vm.id))
@@ -1984,6 +2051,14 @@ func (s *Sandbox) Close(ctx context.Context) (retErr error) {
 		}
 		span.End()
 	}()
+
+	// Stop polling on every teardown path, including an already-failed VM.
+	// Stop performs a bounded final snapshot before removing its gauges.
+	if poller != nil {
+		if err := poller.Stop(ctx); err != nil {
+			vm.slogger.WarnContext(ctx, "guest telemetry final snapshot failed", "error", err)
+		}
+	}
 
 	// Only attempt a graceful stop if the VM is actually running or paused.
 	if st := vm.State(); st == StateRunning || st == StatePaused {

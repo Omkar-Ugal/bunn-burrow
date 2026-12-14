@@ -6,6 +6,7 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
 )
 
 type State string
@@ -22,10 +23,19 @@ type Agent struct {
 	state      State
 	procMgr    *ProcessManager
 	shutdownFn func()
+	telemetry  *Telemetry
+	startTime  time.Time
 }
 
 func New() *Agent {
-	return &Agent{state: StateStarting}
+	return &Agent{state: StateStarting, startTime: time.Now()}
+}
+
+// SetTelemetry attaches a telemetry collector to the agent.
+func (a *Agent) SetTelemetry(t *Telemetry) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.telemetry = t
 }
 
 func (a *Agent) State() State {
@@ -36,17 +46,22 @@ func (a *Agent) State() State {
 
 func (a *Agent) transition(from, to State) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-
 	if a.state != from {
+		current := a.state
+		a.mu.Unlock()
 		return fmt.Errorf(
 			"invalid lifecycle transition: %s -> %s",
-			a.state,
+			current,
 			to,
 		)
 	}
 
 	a.state = to
+	tel := a.telemetry
+	a.mu.Unlock()
+	if tel != nil {
+		tel.AgentState(to)
+	}
 	return nil
 }
 
@@ -89,6 +104,10 @@ func (a *Agent) Run(
 		return err
 	}
 
+	if tel := a.getTelemetry(); tel != nil {
+		tel.AgentStarted()
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -123,5 +142,16 @@ func (a *Agent) shutdown() error {
 	}
 	a.mu.Unlock()
 
-	return a.transition(StateStopping, StateStopped)
+	err := a.transition(StateStopping, StateStopped)
+	if tel := a.getTelemetry(); tel != nil {
+		tel.AgentShutdown(err == nil)
+	}
+
+	return err
+}
+
+func (a *Agent) getTelemetry() *Telemetry {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.telemetry
 }

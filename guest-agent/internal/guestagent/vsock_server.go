@@ -2,17 +2,20 @@ package guestagent
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -41,6 +44,43 @@ type Server struct {
 	ociConfig   *OCIConfig
 	writeMu     sync.Mutex
 	limits      WorkspaceLimits
+	logger      *slog.Logger
+	telemetry   *Telemetry
+}
+
+// SetTelemetry attaches a telemetry collector to the server and its
+// sub-components (process manager, session manager).
+func (s *Server) SetTelemetry(t *Telemetry) {
+	if t == nil {
+		return
+	}
+	s.telemetry = t
+	if s.procManager != nil {
+		s.procManager.SetTelemetry(t)
+	}
+	if s.sessionMgr != nil {
+		s.sessionMgr.SetTelemetry(t)
+	}
+}
+
+// SetLogger attaches a structured logger to the server.
+func (s *Server) SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	s.logger = logger
+}
+
+func (s *Server) logEvent(level slog.Level, msg string, attrs []any) {
+	if s.logger != nil {
+		s.logger.Log(context.Background(), level, msg, attrs...)
+		return
+	}
+	if len(attrs) > 0 {
+		log.Printf("%s: %v", msg, attrs)
+		return
+	}
+	log.Printf("%s", msg)
 }
 
 const (
@@ -90,7 +130,13 @@ func (s *Server) Serve() error {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
+			if s.telemetry != nil {
+				s.telemetry.RecordProtocolError()
+			}
 			return fmt.Errorf("accept: %w", err)
+		}
+		if s.telemetry != nil {
+			s.telemetry.ConnectionAccepted()
 		}
 		go s.handleConn(conn)
 	}
@@ -112,7 +158,14 @@ const (
 // Control messages are JSON; bulk data (tar archives, file contents) is sent as
 // raw length-prefixed binary frames interleaved with JSON control markers.
 func (s *Server) handleConn(conn net.Conn) {
-	defer conn.Close()
+	requestConn := &requestTelemetryConn{Conn: conn}
+	conn = requestConn
+	defer func() {
+		conn.Close()
+		if s.telemetry != nil {
+			s.telemetry.ConnectionClosed()
+		}
+	}()
 
 	mode := modeControl
 	var projectID string
@@ -124,20 +177,29 @@ func (s *Server) handleConn(conn net.Conn) {
 		var lenBuf [4]byte
 		if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-				log.Printf("vsock read length: %v", err)
+				if s.telemetry != nil {
+					s.telemetry.RecordProtocolError()
+				}
+				s.logEvent(slog.LevelWarn, "vsock read length", []any{"error", err})
 			}
 			return
 		}
 		frameLen := binary.BigEndian.Uint32(lenBuf[:])
 		if frameLen == 0 || frameLen > 1<<20 {
-			log.Printf("vsock invalid frame length: %d", frameLen)
+			if s.telemetry != nil {
+				s.telemetry.RecordProtocolError()
+			}
+			s.logEvent(slog.LevelWarn, "vsock invalid frame length", []any{"length", frameLen})
 			return
 		}
 
 		// Read payload.
 		payload := make([]byte, frameLen)
 		if _, err := io.ReadFull(conn, payload); err != nil {
-			log.Printf("vsock read payload: %v", err)
+			if s.telemetry != nil {
+				s.telemetry.RecordProtocolError()
+			}
+			s.logEvent(slog.LevelWarn, "vsock read payload", []any{"error", err})
 			return
 		}
 
@@ -148,7 +210,11 @@ func (s *Server) handleConn(conn net.Conn) {
 				var req map[string]any
 				if err := json.Unmarshal(payload, &req); err == nil {
 					if kind, _ := req["kind"].(string); kind == "upload_complete" {
+						requestConn.reset()
+						requestStarted := time.Now()
+						var requestErr error
 						if err := extractTar(bytes.NewReader(tarBuf), workspaceDir, s.limits); err != nil {
+							requestErr = err
 							s.writeError(conn, 500, err.Error())
 						} else {
 							s.writeJSON(conn, map[string]any{
@@ -156,6 +222,12 @@ func (s *Server) handleConn(conn net.Conn) {
 								"project_id": projectID,
 								"status":     "ok",
 							})
+						}
+						if requestConn.failed() {
+							requestErr = errors.New("guest request returned an error")
+						}
+						if s.telemetry != nil {
+							s.telemetry.ObserveRequest("upload_complete", time.Since(requestStarted), requestErr)
 						}
 						mode = modeControl
 						projectID = ""
@@ -180,10 +252,15 @@ func (s *Server) handleConn(conn net.Conn) {
 			// Parse JSON control message.
 			var req map[string]any
 			if err := json.Unmarshal(payload, &req); err != nil {
+				if s.telemetry != nil {
+					s.telemetry.RecordProtocolError()
+				}
 				continue
 			}
 
 			kind, _ := req["kind"].(string)
+			requestStarted := time.Now()
+			requestConn.reset()
 			switch kind {
 			case "protocol":
 				s.handleProtocol(conn, req)
@@ -191,6 +268,9 @@ func (s *Server) handleConn(conn net.Conn) {
 				s.handleHealth(conn)
 			case "shutdown":
 				s.handleShutdown(conn)
+				if s.telemetry != nil {
+					s.telemetry.ObserveRequest(kind, time.Since(requestStarted), requestConn.requestError())
+				}
 				return
 			case "execute":
 				s.handleExecute(conn, req)
@@ -226,8 +306,13 @@ func (s *Server) handleConn(conn net.Conn) {
 				s.handleThawFilesystems(conn, req)
 			case "snapshot_ready":
 				s.handleSnapshotReady(conn, req)
+			case "telemetry_snapshot":
+				s.handleTelemetrySnapshot(conn)
 			default:
 				s.writeError(conn, 400, "unknown kind")
+			}
+			if s.telemetry != nil {
+				s.telemetry.ObserveRequest(kind, time.Since(requestStarted), requestConn.requestError())
 			}
 		}
 	}
@@ -262,6 +347,17 @@ func (s *Server) handleShutdown(conn net.Conn) {
 	if s.shutdown != nil {
 		s.shutdown()
 	}
+}
+
+// handleTelemetrySnapshot responds with the current agent telemetry snapshot.
+// It is an additive, backward-compatible protocol extension: older hosts simply
+// never send this kind, and the guest ignores unknown kinds from older peers.
+func (s *Server) handleTelemetrySnapshot(conn net.Conn) {
+	resp := map[string]any{
+		"kind":     "telemetry_snapshot",
+		"snapshot": s.telemetry.Snapshot(),
+	}
+	s.writeJSON(conn, resp)
 }
 
 // handleExecute starts a process and streams output over the connection.
@@ -868,18 +964,45 @@ func writeFull(w io.Writer, buf []byte) error {
 // writeJSON sends a JSON response with length-prefixed framing.
 func (s *Server) writeJSON(conn net.Conn, data map[string]any) {
 	if err := writeJSONSafe(conn, &s.writeMu, data); err != nil {
-		log.Printf("vsock write: %v", err)
+		s.logEvent(slog.LevelWarn, "vsock write", []any{"error", err})
 	}
 }
 
 // writeError sends an error response.
 func (s *Server) writeError(conn net.Conn, code int, message string) {
+	if requestConn, ok := conn.(*requestTelemetryConn); ok {
+		requestConn.markFailed()
+	}
 	resp := map[string]any{
 		"kind":    "error",
 		"code":    float64(code),
 		"message": message,
 	}
 	s.writeJSON(conn, resp)
+}
+
+type requestTelemetryConn struct {
+	net.Conn
+	failedRequest atomic.Bool
+}
+
+func (c *requestTelemetryConn) reset() {
+	c.failedRequest.Store(false)
+}
+
+func (c *requestTelemetryConn) markFailed() {
+	c.failedRequest.Store(true)
+}
+
+func (c *requestTelemetryConn) failed() bool {
+	return c.failedRequest.Load()
+}
+
+func (c *requestTelemetryConn) requestError() error {
+	if c.failed() {
+		return errors.New("guest request returned an error")
+	}
+	return nil
 }
 
 // ociEnvSlice returns the OCI config environment as a string slice.

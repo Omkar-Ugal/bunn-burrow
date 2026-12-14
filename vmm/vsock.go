@@ -2,6 +2,7 @@ package vmm
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -65,7 +66,7 @@ func (t *Transport) Dial(ctx context.Context, port uint32) (net.Conn, error) {
 	}
 
 	// Perform the host-initiated connection handshake.
-	if err := t.handshake(conn, port); err != nil {
+	if err := t.handshake(dialCtx, conn, port); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -73,44 +74,33 @@ func (t *Transport) Dial(ctx context.Context, port uint32) (net.Conn, error) {
 }
 
 // handshake writes the CONNECT message and reads the OK acknowledgement.
-func (t *Transport) handshake(conn net.Conn, port uint32) error {
+func (t *Transport) handshake(ctx context.Context, conn net.Conn, port uint32) error {
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
+	deadline := time.Now().Add(5 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return fmt.Errorf("set connect deadline: %w", err)
+	}
 	msg := fmt.Sprintf("CONNECT %d\n", port)
-
-	if err := writeDeadline(conn, []byte(msg), 5*time.Second); err != nil {
+	if err := writeFull(conn, []byte(msg)); err != nil {
 		return fmt.Errorf("write connect message: %w", err)
 	}
 
-	line, err := readUntil(conn, '\n', 5*time.Second)
+	line, err := bufio.NewReaderSize(conn, 64).ReadString('\n')
 	if err != nil {
 		return fmt.Errorf("read connect acknowledgement: %w", err)
 	}
+	line = strings.TrimRight(line, "\n")
 	if !strings.HasPrefix(line, "OK ") {
 		return fmt.Errorf("expected \"OK <port>\", got %q", line)
 	}
-	return nil
-}
-
-func writeDeadline(conn net.Conn, b []byte, d time.Duration) error {
-	conn.SetWriteDeadline(time.Now().Add(d))
-	defer conn.SetWriteDeadline(time.Time{})
-	written, err := conn.Write(b)
-	if err != nil {
-		return err
-	}
-	if written != len(b) {
-		return errors.New("incomplete connect message write")
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return fmt.Errorf("clear connect deadline: %w", err)
 	}
 	return nil
-}
-
-func readUntil(conn net.Conn, end byte, d time.Duration) (string, error) {
-	conn.SetReadDeadline(time.Now().Add(d))
-	defer conn.SetReadDeadline(time.Time{})
-	line, err := bufio.NewReaderSize(conn, 64).ReadString(end)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(line, "\n"), nil
 }
 
 // SocketPath returns the Firecracker vsock UDS path this transport uses.
@@ -125,11 +115,26 @@ func (t *Transport) CID() uint32 { return t.cid }
 // server protocol. The context is honored for cancellation and deadlines.
 // The returned net.Conn is closed by SendRequest before returning.
 func (t *Transport) SendRequest(ctx context.Context, port uint32, req map[string]any) (map[string]any, error) {
+	return t.sendRequest(ctx, port, req, false)
+}
+
+func (t *Transport) sendRequestUseNumber(ctx context.Context, port uint32, req map[string]any) (map[string]any, error) {
+	return t.sendRequest(ctx, port, req, true)
+}
+
+func (t *Transport) sendRequest(ctx context.Context, port uint32, req map[string]any, useNumber bool) (map[string]any, error) {
 	conn, err := t.Dial(ctx, port)
 	if err != nil {
 		return nil, fmt.Errorf("vsock dial: %w", err)
 	}
 	defer conn.Close()
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return nil, fmt.Errorf("set request deadline: %w", err)
+		}
+	}
 
 	payload, err := json.Marshal(req)
 	if err != nil {
@@ -159,7 +164,17 @@ func (t *Transport) SendRequest(ctx context.Context, port uint32, req map[string
 	}
 
 	var resp map[string]any
-	if err := json.Unmarshal(respPayload, &resp); err != nil {
+	if useNumber {
+		decoder := json.NewDecoder(bytes.NewReader(respPayload))
+		decoder.UseNumber()
+		if err := decoder.Decode(&resp); err != nil {
+			return nil, fmt.Errorf("unmarshal response: %w", err)
+		}
+		var extra any
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("unmarshal response: unexpected trailing data")
+		}
+	} else if err := json.Unmarshal(respPayload, &resp); err != nil {
 		return nil, fmt.Errorf("unmarshal response: %w", err)
 	}
 	return resp, nil

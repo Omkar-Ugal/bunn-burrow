@@ -82,9 +82,10 @@ type procSession struct {
 
 // SessionManager tracks and manages concurrent PTY sessions.
 type SessionManager struct {
-	mu       sync.Mutex
-	sessions map[string]*procSession
-	nextID   int
+	mu        sync.Mutex
+	sessions  map[string]*procSession
+	nextID    int
+	telemetry *Telemetry
 }
 
 // NewSessionManager creates a SessionManager.
@@ -92,6 +93,13 @@ func NewSessionManager() *SessionManager {
 	return &SessionManager{
 		sessions: make(map[string]*procSession),
 	}
+}
+
+// SetTelemetry attaches a telemetry collector to the session manager.
+func (sm *SessionManager) SetTelemetry(t *Telemetry) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	sm.telemetry = t
 }
 
 // StartSession creates a PTY-backed process session and returns its info.
@@ -201,6 +209,10 @@ func (sm *SessionManager) StartSession(id, cmd string, args []string, env []stri
 	}
 
 	sm.sessions[id] = session
+
+	if sm.telemetry != nil {
+		sm.telemetry.SessionStarted()
+	}
 
 	// Pump PTY output to outputCh.
 	go sm.pumpOutput(id, session)
@@ -442,11 +454,13 @@ func (session *procSession) closeMaster() error {
 func (sm *SessionManager) waitSession(id string, session *procSession) {
 	defer close(session.doneCh)
 
+	startTime := session.info.StartTime
 	err := session.cmd.Wait()
 
 	sm.mu.Lock()
 	session.info.Done = true
 	session.info.EndTime = time.Now()
+	telemetry := sm.telemetry
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -459,4 +473,13 @@ func (sm *SessionManager) waitSession(id string, session *procSession) {
 		session.info.ExitCode = 0
 	}
 	sm.mu.Unlock()
+
+	duration := time.Since(startTime)
+	if telemetry != nil {
+		if session.info.ExitCode == 0 && session.info.Err == nil {
+			telemetry.SessionCompleted(duration)
+		} else {
+			telemetry.SessionTerminated(duration)
+		}
+	}
 }

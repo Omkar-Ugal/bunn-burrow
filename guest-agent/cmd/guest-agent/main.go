@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"log"
+	"log/slog"
 	"os"
 	"syscall"
 	"time"
@@ -13,8 +13,11 @@ import (
 )
 
 func main() {
-	log.SetOutput(os.Stdout)
-	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds)
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
+
+	telemetry := guestagent.NewTelemetry()
 
 	var (
 		entrypoint = flag.String("entrypoint", "", "OCI entrypoint (comma-separated)")
@@ -32,37 +35,42 @@ func main() {
 	} {
 		target := m[1]
 		if err := os.MkdirAll(target, 0o755); err != nil {
-			log.Printf("mkdir %s: %v", target, err)
+			logger.Warn("mkdir failed", "target", target, "error", err)
 		}
 		if err := syscall.Mount(m[0], target, m[2], 0, ""); err != nil {
-			log.Printf("mount %s on %s: %v", m[0], target, err)
+			logger.Warn("mount failed", "source", m[0], "target", target, "type", m[2], "error", err)
 		}
 	}
 	if err := syscall.Mount("devtmpfs", "/dev", "devtmpfs", 0, "mode=0755"); err != nil && !errors.Is(err, syscall.EBUSY) {
-		log.Printf("mount devtmpfs on /dev: %v", err)
+		logger.Warn("mount devtmpfs failed", "target", "/dev", "error", err)
 	}
 	if err := os.MkdirAll("/dev/pts", 0o755); err != nil {
-		log.Printf("mkdir /dev/pts: %v", err)
+		logger.Warn("mkdir failed", "target", "/dev/pts", "error", err)
 	}
 	if err := syscall.Mount("devpts", "/dev/pts", "devpts", syscall.MS_NOSUID|syscall.MS_NOEXEC, "gid=5,mode=620,ptmxmode=666"); err != nil {
-		log.Printf("mount devpts on /dev/pts: %v", err)
+		logger.Warn("mount devpts failed", "target", "/dev/pts", "error", err)
 	}
 	if err := guestagent.ConfigureNetworkFromCmdline("/proc/cmdline"); err != nil {
-		log.Fatalf("configure guest network: %v", err)
+		logger.Error("configure guest network failed", "error", err)
+		os.Exit(1)
 	}
 
 	agent := guestagent.New()
+	agent.SetTelemetry(telemetry)
 
 	if err := agent.ValidatePID1(); err != nil {
-		log.Fatalf("PID 1 validation failed: %v", err)
+		logger.Error("PID 1 validation failed", "error", err)
+		os.Exit(1)
 	}
 
 	// Create process manager.
 	pm := guestagent.NewProcessManager()
+	pm.SetTelemetry(telemetry)
 	agent.SetProcessManager(pm)
 
 	// Create session manager for PTY sessions.
 	sm := guestagent.NewSessionManager()
+	sm.SetTelemetry(telemetry)
 
 	// Build OCI config from flags.
 	oci := &guestagent.OCIConfig{}
@@ -86,39 +94,42 @@ func main() {
 
 	// Set shutdown callback on agent.
 	agent.SetShutdownFn(func() {
-		log.Println("agent shutdown initiated")
+		logger.Info("agent shutdown initiated")
 	})
 
-	// Start vsock server for health, shutdown, execution, and file transfer requests.
+	// Wire shared telemetry into the vsock server and its sub-components.
 	vsockServer := guestagent.NewVSockServer(8080, func() {
-		log.Println("vsock shutdown requested")
+		logger.Info("vsock shutdown requested")
 		vsockCancel()
 	}, pm, sm, oci, guestagent.DefaultWorkspaceLimits())
+	vsockServer.SetTelemetry(telemetry)
+	vsockServer.SetLogger(logger)
 	if err := vsockServer.Listen(); err != nil {
-		log.Fatalf("vsock listen failed: %v", err)
+		logger.Error("vsock listen failed", "error", err)
+		os.Exit(1)
 	}
 	go func() {
 		if err := vsockServer.Serve(); err != nil {
-			log.Printf("vsock server stopped: %v", err)
+			logger.Error("vsock server stopped", "error", err)
 		}
 	}()
 	defer vsockServer.Close()
 
-	log.Println("guest agent starting")
+	logger.Info("guest agent starting")
 
 	if err := agent.Run(
 		vsockCtx,
 		signals,
 		guestagent.ReapChildren,
 	); err != nil {
-		log.Printf("guest agent lifecycle error: %v", err)
+		logger.Error("guest agent lifecycle error", "error", err)
 	}
 
-	log.Printf("guest agent state: %s", agent.State())
-	log.Println("requesting Linux power-off")
+	logger.Info("guest agent state", "state", agent.State())
+	logger.Info("requesting Linux power-off")
 
 	if err := syscall.Reboot(syscall.LINUX_REBOOT_CMD_POWER_OFF); err != nil {
-		log.Printf("power-off failed: %v", err)
+		logger.Error("power-off failed", "error", err)
 	}
 
 	// PID 1 must not exit. If power-off fails, remain alive

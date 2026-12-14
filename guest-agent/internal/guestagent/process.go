@@ -31,9 +31,10 @@ type ProcessInfo struct {
 
 // ProcessManager tracks and manages concurrent processes.
 type ProcessManager struct {
-	mu     sync.Mutex
-	procs  map[string]*procEntry
-	nextID int
+	mu        sync.Mutex
+	procs     map[string]*procEntry
+	nextID    int
+	telemetry *Telemetry
 }
 
 // procEntry holds internal process state.
@@ -51,6 +52,13 @@ func NewProcessManager() *ProcessManager {
 	return &ProcessManager{
 		procs: make(map[string]*procEntry),
 	}
+}
+
+func (pm *ProcessManager) SetTelemetry(t *Telemetry) {
+
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	pm.telemetry = t
 }
 
 // Start launches a new process and returns its execution ID.
@@ -120,6 +128,10 @@ func (pm *ProcessManager) Start(id, cmd string, args []string, env []string, dir
 
 	pm.procs[id] = entry
 
+	if pm.telemetry != nil {
+		pm.telemetry.ProcessStarted()
+	}
+
 	go pm.waitProcess(id, entry)
 
 	return &entry.info, nil
@@ -134,6 +146,7 @@ func (pm *ProcessManager) waitProcess(id string, entry *procEntry) {
 	pm.mu.Lock()
 	entry.info.Done = true
 	entry.info.EndTime = time.Now()
+	telemetry := pm.telemetry
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -146,6 +159,15 @@ func (pm *ProcessManager) waitProcess(id string, entry *procEntry) {
 		entry.info.ExitCode = 0
 	}
 	pm.mu.Unlock()
+
+	duration := time.Since(entry.info.StartTime)
+	if telemetry != nil {
+		if entry.info.ExitCode == 0 && entry.info.Err == nil {
+			telemetry.ProcessCompleted(duration)
+		} else {
+			telemetry.ProcessFailed(duration)
+		}
+	}
 }
 
 // Cancel sends a termination signal to the process.
