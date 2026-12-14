@@ -36,7 +36,7 @@ jobs:
             guest-agent/go.sum
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build current image and release archive with SBOMs
         id: build
@@ -55,7 +55,7 @@ jobs:
 
       - name: Upload sanitized weekly scanner reports
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: weekly-security-reports-${{ github.sha }}
           path: dist/security/
@@ -64,7 +64,7 @@ jobs:
 
       - name: Publish source findings to GitHub Code Scanning
         if: always() && hashFiles('dist/security/trivy-filesystem.sarif') != ''
-        uses: github/codeql-action/upload-sarif@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: dist/security/trivy-filesystem.sarif
           category: bunn-terminal-trivy-filesystem
