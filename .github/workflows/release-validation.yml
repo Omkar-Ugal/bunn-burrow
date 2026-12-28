@@ -184,7 +184,7 @@ jobs:
       - name: Set up pinned Syft
         run: |
           syft_bin="$(bash scripts/setup-syft.sh)"
-          echo "$(dirname "$syft_bin")" >> "$GITHUB_PATH"
+          dirname "$syft_bin" >> "$GITHUB_PATH"
 
       - name: Generate and validate SBOMs for the release archive and image
         run: |
