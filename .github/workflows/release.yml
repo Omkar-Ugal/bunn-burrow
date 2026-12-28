@@ -103,7 +103,7 @@ jobs:
       - name: Set up pinned Syft for GoReleaser
         run: |
           syft_bin="$(bash scripts/setup-syft.sh)"
-          echo "$(dirname "$syft_bin")" >> "$GITHUB_PATH"
+          dirname "$syft_bin" >> "$GITHUB_PATH"
 
       - name: Build standalone release artifacts with GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
@@ -119,7 +119,7 @@ jobs:
       - name: Install pinned Cosign
         run: |
           cosign_bin="$(bash scripts/setup-cosign.sh)"
-          echo "$(dirname "$cosign_bin")" >> "$GITHUB_PATH"
+          dirname "$cosign_bin" >> "$GITHUB_PATH"
 
       - name: Sign release archives, checksums, and SBOMs
         env:

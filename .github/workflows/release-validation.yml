@@ -7,6 +7,25 @@ permissions:
   contents: read
 
 jobs:
+  automation-validation:
+    name: Platform automation validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Validate workflows, scripts and docs
+        run: bash scripts/validate-automation.sh
+
+  go-security:
+    uses: ./.github/workflows/go-security.yml
+    permissions:
+      contents: read
+
   go-validation:
     name: Go validation
     runs-on: ubuntu-latest
@@ -165,7 +184,7 @@ jobs:
       - name: Set up pinned Syft
         run: |
           syft_bin="$(bash scripts/setup-syft.sh)"
-          echo "$(dirname "$syft_bin")" >> "$GITHUB_PATH"
+          dirname "$syft_bin" >> "$GITHUB_PATH"
 
       - name: Generate and validate SBOMs for the release archive and image
         run: |
@@ -248,6 +267,8 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     needs:
+      - automation-validation
+      - go-security
       - go-validation
       - static-analysis
       - binary-build
@@ -259,6 +280,8 @@ jobs:
     steps:
       - name: Require every validation job to pass
         env:
+          AUTOMATION_VALIDATION: ${{ needs.automation-validation.result }}
+          GO_SECURITY: ${{ needs.go-security.result }}
           GO_VALIDATION: ${{ needs.go-validation.result }}
           STATIC_ANALYSIS: ${{ needs.static-analysis.result }}
           BINARY_BUILD: ${{ needs.binary-build.result }}
@@ -267,7 +290,7 @@ jobs:
           SECURITY: ${{ needs.security.result }}
         run: |
           for result in \
-            "$GO_VALIDATION" "$STATIC_ANALYSIS" "$BINARY_BUILD" \
+            "$AUTOMATION_VALIDATION" "$GO_SECURITY" "$GO_VALIDATION" "$STATIC_ANALYSIS" "$BINARY_BUILD" \
             "$CONTAINER_BUILD" "$SBOM" "$SECURITY"; do
             if [[ "$result" != success ]]; then
               echo "A required validation job finished with result: $result" >&2

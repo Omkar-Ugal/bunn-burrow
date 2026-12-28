@@ -1,0 +1,38 @@
+name: Go vulnerability validation
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    name: Reachable Go vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: guest-agent/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            guest-agent/go.sum
+      - name: Scan both Go modules
+        run: bash scripts/run-govulncheck.sh dist/go-security
+      - name: Upload vulnerability reports
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: go-security-${{ github.sha }}
+          path: dist/go-security/
+          if-no-files-found: warn
+          retention-days: 30
